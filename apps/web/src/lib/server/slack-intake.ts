@@ -1,6 +1,11 @@
 import { ensureAiAnswerSchema, matchApprovedSop } from "$lib/server/ai-answers";
-import { getDatabase, getSlackSettings } from "$lib/server/auth";
+import {
+  deliverAiAnswer,
+  deliverFallbackNotice,
+} from "$lib/server/ai-delivery";
+import { getDatabase } from "$lib/server/database";
 import { parseSlackMessage } from "$lib/server/slack-message";
+import { getSlackSettings } from "$lib/server/slack-settings";
 
 const AI_MENTION = /(?:^|\s)@(?:ai|helpdesk(?:[-_]?ai)?)\b/iu;
 const SOP_FAILURE_CONFIRMATION =
@@ -20,22 +25,30 @@ export interface SlackIntakeResult {
   readonly queued?: boolean;
 }
 
-const pendingFallback = (requestId: number): number | undefined =>
+const queuedForRequest = (requestId: number): boolean =>
   getDatabase()
+    .prepare("SELECT id FROM tickets WHERE request_id = ?")
+    .get(requestId) !== undefined;
+
+const existingRequestResult = (
+  requestId: number,
+  duplicate: boolean
+): SlackIntakeResult => {
+  const pending = getDatabase()
     .prepare(
       `SELECT tickets.request_id FROM slack_fallback_deliveries
        JOIN tickets ON tickets.id = slack_fallback_deliveries.ticket_id
        WHERE tickets.request_id = ? AND slack_fallback_deliveries.status = 'sending'
          AND slack_fallback_deliveries.dispatch_claimed_at IS NULL`
     )
-    .get(requestId) === undefined
-    ? undefined
-    : requestId;
-
-const queuedForRequest = (requestId: number): boolean =>
-  getDatabase()
-    .prepare("SELECT id FROM tickets WHERE request_id = ?")
-    .get(requestId) !== undefined;
+    .get(requestId);
+  return {
+    accepted: true,
+    duplicate,
+    fallbackDeliveryRequestId: pending === undefined ? undefined : requestId,
+    queued: queuedForRequest(requestId),
+  };
+};
 
 const classifySopConfirmation = (
   request: { readonly id: number } | undefined,
@@ -86,12 +99,7 @@ export const ingestSlackEvent = (payload: unknown): SlackIntakeResult => {
       | undefined;
     if (priorEvent) {
       database.exec("COMMIT");
-      return {
-        accepted: true,
-        duplicate: true,
-        fallbackDeliveryRequestId: pendingFallback(priorEvent.requestId),
-        queued: queuedForRequest(priorEvent.requestId),
-      };
+      return existingRequestResult(priorEvent.requestId, true);
     }
     const existing = database
       .prepare(
@@ -136,12 +144,7 @@ export const ingestSlackEvent = (payload: unknown): SlackIntakeResult => {
         )
         .run(message.eventId, existing.id);
       database.exec("COMMIT");
-      return {
-        accepted: true,
-        duplicate: true,
-        fallbackDeliveryRequestId: pendingFallback(existing.id),
-        queued: queuedForRequest(existing.id),
-      };
+      return existingRequestResult(existing.id, true);
     }
     const request =
       existing ??
@@ -189,12 +192,7 @@ export const ingestSlackEvent = (payload: unknown): SlackIntakeResult => {
           Number(duplicate)
         );
       database.exec("COMMIT");
-      return {
-        accepted: true,
-        duplicate,
-        fallbackDeliveryRequestId: pendingFallback(request.id),
-        queued: queuedForRequest(request.id),
-      };
+      return existingRequestResult(request.id, duplicate);
     }
     const match = matchApprovedSop(message.body);
     if (match) {
@@ -236,4 +234,24 @@ export const ingestSlackEvent = (payload: unknown): SlackIntakeResult => {
     database.exec("ROLLBACK");
     throw error;
   }
+};
+
+export const processSlackEvent = async (payload: unknown) => {
+  const { deliveryRequestId, fallbackDeliveryRequestId, ...body } =
+    ingestSlackEvent(payload);
+  if (body.pendingAiAnswer) {
+    return { body, status: 503 };
+  }
+  if (fallbackDeliveryRequestId !== undefined) {
+    const delivery = await deliverFallbackNotice(fallbackDeliveryRequestId);
+    return {
+      body: { ...body, queued: true },
+      status: delivery.status === "sent" ? 200 : 202,
+    };
+  }
+  if (deliveryRequestId !== undefined) {
+    const { queued } = await deliverAiAnswer(deliveryRequestId);
+    return { body: { ...body, queued }, status: queued ? 202 : 200 };
+  }
+  return { body, status: 200 };
 };

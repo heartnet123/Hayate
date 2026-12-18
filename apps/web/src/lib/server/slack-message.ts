@@ -1,3 +1,5 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
+
 const HUMAN_MESSAGE_SUBTYPES = new Set([
   "thread_broadcast",
   "file_share",
@@ -94,4 +96,23 @@ export const parseSlackMessage = (
         ? event.user_name.trim()
         : userId,
   };
+};
+
+export const verifySlackSignature = (
+  rawBody: string,
+  timestamp: string | null,
+  signature: string | null
+): boolean => {
+  const secret = process.env.SLACK_SIGNING_SECRET;
+  if (
+    !(secret && timestamp && signature && /^\d+$/u.test(timestamp)) ||
+    Math.abs(Math.floor(Date.now() / 1000) - Number(timestamp)) > 300
+  ) {
+    return false;
+  }
+  const expected = Buffer.from(
+    `v0=${createHmac("sha256", secret).update(`v0:${timestamp}:${rawBody}`).digest("hex")}`
+  );
+  const actual = Buffer.from(signature);
+  return expected.length === actual.length && timingSafeEqual(expected, actual);
 };

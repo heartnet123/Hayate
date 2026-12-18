@@ -1,16 +1,7 @@
 import { ensureAiAnswerSchema, matchApprovedSop } from "$lib/server/ai-answers";
-import { getDatabase } from "$lib/server/auth";
+import { getDatabase } from "$lib/server/database";
 
-const KNOWN_REJECTIONS = new Set([
-  "channel_not_found",
-  "invalid_auth",
-  "missing_scope",
-  "not_in_channel",
-  "no_text",
-  "rate_limited",
-  "ratelimited",
-]);
-const SLACK_TIMESTAMP = /^\d+\.\d+$/u;
+import { postThreadReply } from "./slack-transport";
 
 interface DeliveryResult {
   readonly queued: boolean;
@@ -85,41 +76,6 @@ const reservedAnswer = (requestId: number): ReservedAnswer | null => {
   };
 };
 
-const readAcknowledgement = async (
-  response: Response,
-  channel: string
-): Promise<{ readonly error: string; readonly ts: string } | null> => {
-  if (response.status === 429) {
-    return { error: "rate_limited", ts: "" };
-  }
-  if (!response.ok) {
-    return null;
-  }
-  const result: unknown = await response.json();
-  if (typeof result !== "object" || result === null || !("ok" in result)) {
-    return null;
-  }
-  if (result.ok !== true) {
-    const code =
-      "error" in result && typeof result.error === "string"
-        ? result.error
-        : "unknown_error";
-    return KNOWN_REJECTIONS.has(code) ? { error: code, ts: "" } : null;
-  }
-  if (
-    !("channel" in result) ||
-    result.channel !== channel ||
-    !("ts" in result) ||
-    typeof result.ts !== "string" ||
-    !SLACK_TIMESTAMP.test(result.ts) ||
-    Number(result.ts) <= 0 ||
-    Number.isNaN(new Date(Number(result.ts) * 1000).getTime())
-  ) {
-    return null;
-  }
-  return { error: "", ts: result.ts };
-};
-
 const persistFallbackResult = (
   ticketId: number,
   previousError: string,
@@ -177,7 +133,6 @@ export const deliverFallbackNotice = async (
     };
   }
   const ticketId = Number(notice.ticketId);
-  // ponytail: one durable attempt; add retries only with Slack reconciliation.
   const claimed = database
     .prepare(
       `UPDATE slack_fallback_deliveries SET dispatch_claimed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
@@ -198,32 +153,13 @@ export const deliverFallbackNotice = async (
     );
   }
   try {
-    const response = await fetch(
-      process.env.SLACK_API_URL ?? "https://slack.com/api/chat.postMessage",
-      {
-        body: JSON.stringify({
-          channel: notice.channel,
-          mrkdwn: false,
-          parse: "none",
-          text: notice.body,
-          thread_ts: notice.threadTs,
-          unfurl_links: false,
-          unfurl_media: false,
-        }),
-        headers: {
-          authorization: `Bearer ${token}`,
-          "content-type": "application/json",
-        },
-        method: "POST",
-        signal: AbortSignal.timeout(10_000),
-      }
-    );
-    const acknowledgement = await readAcknowledgement(
-      response,
-      String(notice.channel)
-    );
+    const acknowledgement = await postThreadReply(token, "automated", {
+      body: String(notice.body),
+      channel: String(notice.channel),
+      threadTs: String(notice.threadTs),
+    });
     if (acknowledgement !== null) {
-      if (acknowledgement.error) {
+      if ("error" in acknowledgement) {
         return persistFallbackResult(
           ticketId,
           previousError,
@@ -258,7 +194,7 @@ export const deliverAiAnswer = async (
   if (answer === null || answer.status !== "sending") {
     return { queued: false, status: "uncertain" };
   }
-  // ponytail: durable one-shot claim; no automatic lease expiry without Slack reconciliation.
+  // Slack can accept an answer before we crash. Expiring the claim could send it twice.
   const claimed = getDatabase()
     .prepare(
       "UPDATE ai_answers SET dispatch_claimed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE request_id = ? AND status = 'sending' AND dispatch_claimed_at IS NULL"
@@ -276,27 +212,7 @@ export const deliverAiAnswer = async (
     return queueFailure(requestId, "failed", "Slack bot token not configured.");
   }
   try {
-    const response = await fetch(
-      process.env.SLACK_API_URL ?? "https://slack.com/api/chat.postMessage",
-      {
-        body: JSON.stringify({
-          channel: answer.channel,
-          mrkdwn: false,
-          parse: "none",
-          text: answer.body,
-          thread_ts: answer.threadTs,
-          unfurl_links: false,
-          unfurl_media: false,
-        }),
-        headers: {
-          authorization: `Bearer ${token}`,
-          "content-type": "application/json",
-        },
-        method: "POST",
-        signal: AbortSignal.timeout(10_000),
-      }
-    );
-    const acknowledgement = await readAcknowledgement(response, answer.channel);
+    const acknowledgement = await postThreadReply(token, "automated", answer);
     if (acknowledgement === null) {
       return queueFailure(
         requestId,
@@ -304,7 +220,7 @@ export const deliverAiAnswer = async (
         "Delivery not confirmed; do not retry automatically."
       );
     }
-    if (acknowledgement.error) {
+    if ("error" in acknowledgement) {
       return queueFailure(
         requestId,
         "failed",

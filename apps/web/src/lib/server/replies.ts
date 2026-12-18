@@ -1,56 +1,10 @@
-import { getDatabase } from "./auth";
+import { getDatabase } from "./database";
+import { postThreadReply } from "./slack-transport";
 
 interface SendResult {
   status: "sent" | "failed" | "uncertain" | "forbidden" | "conflict";
   message: string;
 }
-
-const readSlackResult = async (response: Response, channel: unknown) => {
-  if (response.status === 429) {
-    return { error: "rate_limited", ts: "" };
-  }
-  if (!response.ok) {
-    throw new Error(
-      "Slack returned an HTTP error without delivery confirmation."
-    );
-  }
-  const result: unknown = await response.json();
-  if (typeof result !== "object" || result === null || !("ok" in result)) {
-    throw new Error("Slack returned an invalid response.");
-  }
-  if (result.ok !== true) {
-    const code =
-      "error" in result && typeof result.error === "string"
-        ? result.error
-        : "unknown_error";
-    if (
-      ![
-        "channel_not_found",
-        "invalid_auth",
-        "missing_scope",
-        "not_in_channel",
-        "no_text",
-        "rate_limited",
-        "ratelimited",
-      ].includes(code)
-    ) {
-      throw new Error("Slack may have accepted the message.");
-    }
-    return { error: code, ts: "" };
-  }
-  if (
-    !(
-      "ts" in result &&
-      typeof result.ts === "string" &&
-      /^\d+\.\d+$/u.test(result.ts) &&
-      "channel" in result &&
-      result.channel === channel
-    )
-  ) {
-    throw new Error("Slack acknowledgement did not match the source thread.");
-  }
-  return { error: "", ts: result.ts };
-};
 
 export const sendOfficialReply = async (
   ticketId: number,
@@ -100,25 +54,15 @@ export const sendOfficialReply = async (
   }
 
   try {
-    const response = await fetch(
-      process.env.SLACK_API_URL ?? "https://slack.com/api/chat.postMessage",
-      {
-        body: JSON.stringify({
-          channel: ticket.channel,
-          text: body,
-          thread_ts: ticket.threadTs,
-          unfurl_links: false,
-        }),
-        headers: {
-          authorization: `Bearer ${token}`,
-          "content-type": "application/json",
-        },
-        method: "POST",
-        signal: AbortSignal.timeout(10_000),
-      }
-    );
-    const result = await readSlackResult(response, ticket.channel);
-    if (result.error) {
+    const result = await postThreadReply(token, "staff", {
+      body,
+      channel: String(ticket.channel),
+      threadTs: String(ticket.threadTs),
+    });
+    if (!result) {
+      throw new Error("Slack delivery was not confirmed.");
+    }
+    if ("error" in result) {
       db.prepare(
         "UPDATE official_replies SET status = 'failed', error = ? WHERE ticket_id = ?"
       ).run(`Slack rejected reply: ${result.error}`, ticketId);

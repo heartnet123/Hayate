@@ -1,9 +1,5 @@
-import {
-  deliverAiAnswer,
-  deliverFallbackNotice,
-} from "$lib/server/ai-delivery";
-import { verifySlackSignature } from "$lib/server/auth";
-import { ingestSlackEvent } from "$lib/server/slack-intake";
+import { processSlackEvent } from "$lib/server/slack-intake";
+import { verifySlackSignature } from "$lib/server/slack-message";
 import { json } from "@sveltejs/kit";
 
 import type { RequestHandler } from "./$types";
@@ -47,35 +43,8 @@ export const POST: RequestHandler = async ({ request }) => {
     return json({ accepted: false });
   }
   try {
-    const result = ingestSlackEvent(payload);
-    if (result.pendingAiAnswer) {
-      return json(result, { status: 503 });
-    }
-    if (result.fallbackDeliveryRequestId !== undefined) {
-      const delivery = await deliverFallbackNotice(
-        result.fallbackDeliveryRequestId
-      );
-      return json(
-        {
-          accepted: result.accepted,
-          duplicate: result.duplicate,
-          queued: true,
-        },
-        { status: delivery.status === "sent" ? 200 : 202 }
-      );
-    }
-    if (result.deliveryRequestId === undefined) {
-      return json(result);
-    }
-    const delivery = await deliverAiAnswer(result.deliveryRequestId);
-    return json(
-      {
-        accepted: result.accepted,
-        duplicate: result.duplicate,
-        queued: delivery.queued,
-      },
-      { status: delivery.queued ? 202 : 200 }
-    );
+    const { body, status } = await processSlackEvent(payload);
+    return json(body, { status });
   } catch {
     return json({ error: "Unable to process Slack event." }, { status: 500 });
   }

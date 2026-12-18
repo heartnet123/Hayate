@@ -2,7 +2,7 @@ import {
   saveSlackSettings,
   validSlackChannel,
   validSlackWorkspace,
-} from "$lib/server/auth";
+} from "$lib/server/slack-settings";
 import { error, fail } from "@sveltejs/kit";
 
 import type { Actions } from "./$types";

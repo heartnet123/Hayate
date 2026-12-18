@@ -1,4 +1,4 @@
-import { getDatabase } from "$lib/server/auth";
+import { getDatabase } from "$lib/server/database";
 import { ensureSopSchema } from "$lib/server/sop-schema";
 
 export const SOP_TITLE_MAX_LENGTH = 200;
