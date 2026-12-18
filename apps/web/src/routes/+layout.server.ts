@@ -1,4 +1,4 @@
-import { getSlackSettings } from "$lib/server/auth";
+import { getSlackSettings } from "$lib/server/slack-settings";
 
 import type { LayoutServerLoad } from "./$types";
 

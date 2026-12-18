@@ -1,4 +1,4 @@
-import { getDatabase } from "./auth";
+import { getDatabase } from "./database";
 
 export const claimTicket = (ticketId: number, agentId: number) => {
   const db = getDatabase();
@@ -121,3 +121,47 @@ export const addInternalNote = (
       WHERE tickets.id = ? AND users.role IN ('admin', 'agent')
     `)
     .run(body, authorId, ticketId).changes === 1;
+
+export const listCentralQueue = () => {
+  const db = getDatabase();
+  const rows = db
+    .prepare(`
+      SELECT
+        tickets.id,
+        tickets.request_id AS requestId,
+        tickets.reason,
+        tickets.slack_error AS slackError,
+        slack_requests.workspace,
+        slack_requests.channel,
+        slack_requests.thread_ts AS threadTs,
+        slack_requests.owner_id AS ownerId,
+        slack_requests.owner_name AS ownerName
+      FROM tickets
+      JOIN slack_requests ON slack_requests.id = tickets.request_id
+      WHERE tickets.assignee_id IS NULL
+      ORDER BY tickets.id ASC
+    `)
+    .all() as (Record<
+    | "channel"
+    | "ownerId"
+    | "ownerName"
+    | "reason"
+    | "slackError"
+    | "threadTs"
+    | "workspace",
+    string
+  > & { id: number; requestId: number })[];
+  const messageStmt = db.prepare(`
+    SELECT id, message_ts AS messageTs, user_id AS userId, user_name AS userName, body
+    FROM slack_messages
+    WHERE request_id = ?
+    ORDER BY message_ts ASC, id ASC
+  `);
+  return rows.map((row) => ({
+    ...row,
+    messages: messageStmt.all(row.requestId) as (Record<
+      "body" | "messageTs" | "userId" | "userName",
+      string
+    > & { id: number })[],
+  }));
+};

@@ -1,4 +1,4 @@
-import { getDatabase } from "$lib/server/auth";
+import { getDatabase } from "$lib/server/database";
 import { SOP_TITLE_MAX_LENGTH } from "$lib/server/sop";
 import { listEligibleSops } from "$lib/server/sop-answers";
 import type { EligibleSop } from "$lib/server/sop-answers";

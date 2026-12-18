@@ -6,6 +6,50 @@ import {
   slackIntakeModuleUrl,
 } from "./ai-slack-test-support.js";
 
+test("zero Slack timestamp leaves automated delivery uncertain but confirms a staff reply", async () => {
+  const harness = await createAiSlackHarness();
+  try {
+    const result = await harness.runDriver(`
+      const { getDatabase } = await import(${JSON.stringify(new URL("auth.ts", aiDeliveryModuleUrl).href)});
+      const { ingestSlackEvent } = await import(${JSON.stringify(slackIntakeModuleUrl)});
+      const { deliverAiAnswer, deliverFallbackNotice } = await import(${JSON.stringify(aiDeliveryModuleUrl)});
+      const { sendOfficialReply } = await import(${JSON.stringify(new URL("replies.ts", aiDeliveryModuleUrl).href)});
+      const db = getDatabase();
+      const reserve = (ts, text) => ingestSlackEvent({
+        type: "event_callback", team_id: "T123ABC456", event_id: "Ev-" + ts,
+        event: { channel: "C123ABC456", type: "app_mention", user: "U-REQUESTER", text, ts }
+      });
+      let calls = 0;
+      globalThis.fetch = async (_, options) => {
+        const body = JSON.parse(options.body);
+        calls += 1;
+        return Response.json({ ok: true, channel: body.channel, ts: "0.0" });
+      };
+      const first = reserve("1721000000.000001", "Reset Password");
+      const ai = await deliverAiAnswer(first.deliveryRequestId);
+      const second = reserve("1721000001.000001", "Unmatched request");
+      const notice = await deliverFallbackNotice(second.fallbackDeliveryRequestId);
+      const ticket = db.prepare("UPDATE tickets SET assignee_id = 1 WHERE request_id = ? RETURNING id").get(first.deliveryRequestId);
+      const reply = await sendOfficialReply(ticket.id, 1, "Staff answer");
+      const retry = await sendOfficialReply(ticket.id, 1, "Second answer");
+      process.stdout.write(JSON.stringify({
+        ai, notice, reply: reply.status, retry: retry.status, calls,
+        stored: db.prepare("SELECT slack_ts FROM official_replies").get().slack_ts
+      }));
+    `);
+    expect(result).toEqual({
+      ai: { queued: true, status: "uncertain" },
+      calls: 3,
+      notice: { queued: true, status: "uncertain" },
+      reply: "sent",
+      retry: "conflict",
+      stored: "0.0",
+    });
+  } finally {
+    await harness.stop();
+  }
+});
+
 test("delivery failures stay non-success and interrupted or withdrawn reservations never send", async () => {
   const harness = await createAiSlackHarness();
   try {

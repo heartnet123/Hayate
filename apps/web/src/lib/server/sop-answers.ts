@@ -1,4 +1,4 @@
-import { getDatabase } from "$lib/server/auth";
+import { getDatabase } from "$lib/server/database";
 import { SOP_BODY_MAX_LENGTH } from "$lib/server/sop";
 import { ensureSopSchema } from "$lib/server/sop-schema";
 

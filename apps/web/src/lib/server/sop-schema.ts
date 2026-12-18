@@ -1,4 +1,4 @@
-import { getDatabase } from "$lib/server/auth";
+import { getDatabase } from "$lib/server/database";
 
 let schemaReady = false;
 

@@ -146,6 +146,9 @@ test("internal notes storage keeps author and timestamp without sending replies"
   const { addInternalNote, listSupportTickets } =
     await import("../apps/web/src/lib/server/tickets.ts");
   const db = getDatabase();
+  expect(getDatabase()).toBe(db);
+  expect(db.prepare("PRAGMA foreign_keys").get().foreign_keys).toBe(1);
+  expect(db.prepare("PRAGMA busy_timeout").get().timeout).toBe(5000);
   db.prepare(
     "INSERT INTO slack_requests (id, workspace, channel, thread_ts, owner_id, owner_name) VALUES (1, 'T123', 'C123', '1.0', 'U123', 'Requester')"
   ).run();
@@ -340,10 +343,11 @@ test("two agents race to claim one queued thread", async () => {
       )
       .get()
   ).toEqual({ body: "Official answer", slack_ts: null, status: "failed" });
-  expect(officialCalls()[0].body).toMatchObject({
+  expect(officialCalls()[0].body).toEqual({
     channel: "C123ABC456",
     text: "Official answer",
     thread_ts: "1710000001.000100",
+    unfurl_links: false,
   });
   expect(officialCalls()[0].authorization).toBe("Bearer xoxb-test");
   mockMode = "success";

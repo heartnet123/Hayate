@@ -1,10 +1,10 @@
 import { listAiDeliveries } from "$lib/server/ai-answers";
-import { listCentralQueue } from "$lib/server/auth";
 import { sendOfficialReply } from "$lib/server/replies";
 import {
   addInternalNote,
   claimTicket,
   listAssignedTickets,
+  listCentralQueue,
   listSupportTickets,
 } from "$lib/server/tickets";
 import { error as httpError, fail } from "@sveltejs/kit";
